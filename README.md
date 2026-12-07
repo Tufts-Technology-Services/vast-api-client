@@ -19,8 +19,12 @@ The server certificate is checked against certifi's CA bundle, or `ca_file='/pat
 
 Requests give up after 10s to connect or 30s waiting for an answer, and a failed connection is tried once
 more. Change these with `timeout=` (seconds, or a `urllib3.Timeout`) and `retries=` (a count, or a
-`urllib3.Retry`). vastpy has no timeout of its own yet, so `vast_api_client.transport.TimedVASTClient` adds
-one to a copy of its `request()`; it goes once vastpy takes a timeout.
+`urllib3.Retry`). Every method that calls VAST also takes a keyword-only `timeout=` of its own, for one
+slow call: `vast.get_quotas(timeout=urllib3.Timeout(connect=10, read=120))`. `None` means something
+different in the two places: given to the client it waits indefinitely, but given to a method (or left out)
+it means the client's timeout. A timeout of 0 or less, or a bool, raises `ValueError` before anything is
+sent. vastpy has no timeout of its own yet, so `vast_api_client.transport.TimedVASTClient` adds one to a
+copy of its `request()`; it goes once vastpy takes a timeout.
 
 Failed requests raise `VastAPIError` (`VastNotFoundError` for a 404) or `VastConnectionError`, all subclasses
 of `VastError`. Endpoints without a wrapper method are reachable through vastpy directly: `vast.api['clusters'].get()`.

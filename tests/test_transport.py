@@ -18,7 +18,7 @@ import urllib3
 import vastpy
 
 from vast_api_client import VastAPIError, VASTClient, VastConnectionError, VastError, VastNotFoundError
-from vast_api_client.transport import TimedVASTClient
+from vast_api_client.transport import TimedVASTClient, validated_timeout
 
 HOST = "vast.example.edu"
 
@@ -323,6 +323,42 @@ def test_timeout_and_retries_can_be_set(vms):
 
     assert vms.pool_settings[0]["timeout"] == 5
     assert vms.pool_settings[0]["retries"] == 0
+
+
+BAD_TIMEOUTS = [0, -1, 0.0, True, "5"]
+
+
+@pytest.mark.parametrize("timeout", [5, 2.5, urllib3.Timeout(connect=10, read=120), None])
+def test_validated_timeout_passes_a_good_one_through(timeout):
+    assert validated_timeout(timeout) is timeout
+
+
+@pytest.mark.parametrize("timeout", BAD_TIMEOUTS)
+def test_validated_timeout_rejects_a_bad_one(timeout):
+    with pytest.raises(ValueError):
+        validated_timeout(timeout)
+
+
+@pytest.mark.parametrize("timeout", BAD_TIMEOUTS)
+def test_constructor_rejects_a_bad_timeout(vms, timeout):
+    with pytest.raises(ValueError):
+        VASTClient(HOST, "alice", "secret", timeout=timeout)
+
+
+def test_constructor_timeout_of_none_waits_indefinitely(vms):
+    VASTClient(HOST, "alice", "secret", timeout=None)._call("GET", "quotas")
+
+    assert vms.pool_settings[0]["timeout"] is None
+
+
+@pytest.mark.parametrize("timeout", BAD_TIMEOUTS)
+def test_a_bad_per_call_timeout_is_the_callers_error_and_nothing_is_sent(client, vms, timeout):
+    with pytest.raises(ValueError) as raised:
+        client.get_quotas(timeout=timeout)
+
+    # not reported as VAST's fault: VastError is the client's error for a bad answer
+    assert not isinstance(raised.value, VastError)
+    assert vms.requests == []
 
 
 def test_timeout_is_kept_by_child_clients(vms):

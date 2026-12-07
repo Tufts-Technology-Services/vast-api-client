@@ -38,7 +38,14 @@ from vast_api_client.models import (
     UserQuotaQuery,
     ViewCreate,
 )
-from vast_api_client.transport import CATALOG_TIMEOUT, DEFAULT_RETRIES, DEFAULT_TIMEOUT, TimedVASTClient
+from vast_api_client.transport import (
+    CATALOG_TIMEOUT,
+    DEFAULT_RETRIES,
+    DEFAULT_TIMEOUT,
+    RequestTimeout,
+    TimedVASTClient,
+    validated_timeout,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +177,7 @@ class VASTClient:
         version: str = "v7",
         ca_file: str | Path = None,
         verify: bool = True,
-        timeout: float | urllib3.Timeout | None = DEFAULT_TIMEOUT,
+        timeout: RequestTimeout = DEFAULT_TIMEOUT,
         retries: int | urllib3.Retry = DEFAULT_RETRIES,
     ):
         """
@@ -187,6 +194,7 @@ class VASTClient:
         :param timeout: seconds, or a urllib3.Timeout for separate connect and read limits (default 10s to
             connect, 30s to read). None waits indefinitely.
         :param retries: retries, or a urllib3.Retry (default: one more try if the connection fails)
+        :raises ValueError: a timeout urllib3 won't take: 0 or less, a bool, or not a number
         """
         credentials = VastCredentials(user=user, password=password, token=token, tenant=tenant)
         self.host = host
@@ -207,7 +215,7 @@ class VASTClient:
             address=host,
             cert_file=cert_file,
             version=version,
-            timeout=timeout,
+            timeout=validated_timeout(timeout),
             retries=retries,
         )
 
@@ -221,7 +229,7 @@ class VASTClient:
         *,
         query: dict = None,
         body: dict = None,
-        timeout: float | urllib3.Timeout | None = None,
+        timeout: RequestTimeout = None,
     ):
         """
         Send one request to the API. Every request the client makes goes through here.
@@ -235,9 +243,13 @@ class VASTClient:
         :raises VastAPIError: the API answered with another non-2xx status
         :raises VastConnectionError: no HTTP answer: connection refused, TLS failure, etc.
         :raises VastError: an answer that couldn't be read: malformed JSON, or an error body that isn't UTF-8
+        :raises ValueError: query parameters with POST or PATCH, or a timeout urllib3 won't take (0 or less, a bool);
+            nothing is sent
         """
         if query and method not in QUERY_STRING_METHODS:
             raise ValueError(f"query parameters can't be sent with {method}")
+        # before the try, which would report a bad one as an unreadable answer
+        timeout = validated_timeout(timeout)
         logger.debug(f"{method} {endpoint} query={query} body={body}")
         try:
             result = self.api.endpoint_client(endpoint, timeout).request(method, fields=query, data=body)
@@ -266,24 +278,26 @@ class VASTClient:
                 return None
         return result
 
-    def get_quotas(self, path: Path = None):
+    def get_quotas(self, path: Path = None, *, timeout: RequestTimeout = None):
         """
         Get all quotas or quotas for a specific path
         :param path: path for which to get quotas
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: list of quotas
         """
         if path is not None:
             query = PathBody(path=path).model_dump(mode="json", exclude_none=True)
-            return self._call("GET", "quotas", query=query)
-        return self._call("GET", "quotas")
+            return self._call("GET", "quotas", query=query, timeout=timeout)
+        return self._call("GET", "quotas", timeout=timeout)
 
-    def get_quota(self, quota_id: int):
+    def get_quota(self, quota_id: int, *, timeout: RequestTimeout = None):
         """
         One quota, with what the list leaves out: its system_id, default_user_quota and user usage.
         :param quota_id: the quota's id
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: the quota
         """
-        return self._call("GET", f"quotas/{_require_quota_id(quota_id)}")
+        return self._call("GET", f"quotas/{_require_quota_id(quota_id)}", timeout=timeout)
 
     def get_user_quotas(
         self,
@@ -292,7 +306,7 @@ class VASTClient:
         *,
         page_size: int | None = None,
         max_pages: int = DEFAULT_MAX_PAGES,
-        timeout: float | urllib3.Timeout | None = None,
+        timeout: RequestTimeout = None,
     ):
         """
         User and group quota entries, every page of them.
@@ -319,7 +333,7 @@ class VASTClient:
         query: dict = None,
         *,
         max_pages: int = DEFAULT_MAX_PAGES,
-        timeout: float | urllib3.Timeout | None = None,
+        timeout: RequestTimeout = None,
         entry_key=None,
     ) -> list:
         """
@@ -406,11 +420,17 @@ class VASTClient:
             raise VastError(f"GET {endpoint} on {self.host}: a next link to {parts.path} isn't to {endpoint}")
         return _query_from_link(parts.query)
 
-    def get_views(self, path: Path = None):
+    def get_views(self, path: Path = None, *, timeout: RequestTimeout = None):
+        """
+        All views, or those at one path
+        :param path: path of the view
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
+        :return: list of views
+        """
         if path is not None:
             query = PathBody(path=path).model_dump(mode="json", exclude_none=True)
-            return self._call("GET", "views", query=query)
-        return self._call("GET", "views")
+            return self._call("GET", "views", query=query, timeout=timeout)
+        return self._call("GET", "views", timeout=timeout)
 
     @staticmethod
     def create_acl_from_str(perm: str, grantee: str, sid_str: str, uid_or_gid: int | None) -> ACL:
@@ -433,6 +453,8 @@ class VASTClient:
         policy_id: int = None,
         acls: set[ACL] = None,
         dry_run=False,
+        *,
+        timeout: RequestTimeout = None,
     ):
         """
         Add a view to the storage system
@@ -442,6 +464,7 @@ class VASTClient:
         :param share_name: name of the share to be used with the view. must end with '$' if specified
         :param acls: set of ACLs to be used with the view.
         :param dry_run: if True, will not actually create the view
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: the API's response, or None on a dry run; a failure raises
         """
         # --gid-inheritance linux|bsd ; default is linux, but we should select bsd. new files inherit the gid of the parent directory
@@ -459,7 +482,7 @@ class VASTClient:
             logger.info(f"dry run, not creating view: {vc.model_dump(mode='json')}")
             return None
         logger.info(f"creating view {vc}")
-        return self._call("POST", "views", body=vc.model_dump(mode="json"))
+        return self._call("POST", "views", body=vc.model_dump(mode="json"), timeout=timeout)
 
     def add_quota(
         self,
@@ -468,6 +491,8 @@ class VASTClient:
         hard_limit: int,
         soft_limit: int = None,
         dry_run=False,
+        *,
+        timeout: RequestTimeout = None,
     ):
         """
         Add a quota to the storage system
@@ -476,6 +501,7 @@ class VASTClient:
         :param hard_limit: hard limit of the quota in bytes
         :param soft_limit: soft limit of the quota in bytes
         :param dry_run: if True, will not actually create the quota
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: the API's response, or None on a dry run; a failure raises
         """
         name = name.removesuffix("$")
@@ -484,40 +510,48 @@ class VASTClient:
             logger.info(f"dry run, not creating quota: {qc.model_dump(mode='json')}")
             return None
         logger.info(f"creating quota {qc}")
-        return self._call("POST", "quotas", body=qc.model_dump(mode="json"))
+        return self._call("POST", "quotas", body=qc.model_dump(mode="json"), timeout=timeout)
 
-    def add_folder(self, path: Path, group: str, user: str = None):
+    def add_folder(self, path: Path, group: str, user: str = None, *, timeout: RequestTimeout = None):
         """
         Add a folder to the storage system
         :param path: path of the folder
         :param group: group that owns the folder
         :param user: user that owns the folder
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         """
         owner_is_group = group == user
         folder = FolderCreateOrUpdate(path=path, owner_is_group=owner_is_group, user=user, group=group)
-        return self._call("POST", "folders/create_folder", body=folder.model_dump(mode="json"))
+        return self._call("POST", "folders/create_folder", body=folder.model_dump(mode="json"), timeout=timeout)
 
-    def modify_folder(self, path: Path, group: str, user: str = None):
+    def modify_folder(self, path: Path, group: str, user: str = None, *, timeout: RequestTimeout = None):
         """
         update folder
         :param path: path of the folder
         :param group: group that owns the folder
         :param user: user that owns the folder
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         """
         folder = FolderCreateOrUpdate(path=path, group=group, user=user, owner_is_group=group == user)
         # only what's changing: a user of None and owner_is_group False are left out
-        return self._call("POST", "folders/create_folder", body=folder.model_dump(exclude_defaults=True, mode="json"))
+        return self._call(
+            "POST",
+            "folders/create_folder",
+            body=folder.model_dump(exclude_defaults=True, mode="json"),
+            timeout=timeout,
+        )
 
-    def delete_folder(self, path: Path, tenant_id: int = None):
+    def delete_folder(self, path: Path, tenant_id: int = None, *, timeout: RequestTimeout = None):
         """
         DELETE /folders/delete_folder/
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: {"status": "deleted"}; a failure raises
         """
         body = PathBody(path=path, tenant_id=tenant_id).model_dump(mode="json", exclude_none=True)
-        self._call("DELETE", "folders/delete_folder", body=body)
+        self._call("DELETE", "folders/delete_folder", body=body, timeout=timeout)
         return {"status": "deleted"}
 
-    def get_folder(self, path: Path, tenant_id: int = None):
+    def get_folder(self, path: Path, tenant_id: int = None, *, timeout: RequestTimeout = None):
         """
         response:
         {
@@ -529,11 +563,12 @@ class VASTClient:
             "is_directory": true,
             "children": 0
         }
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :raises VastNotFoundError: the path doesn't exist
         """
         body = PathBody(path=path, tenant_id=tenant_id).model_dump(mode="json", exclude_none=True)
         try:
-            return self._call("POST", "folders/stat_path", body=body)
+            return self._call("POST", "folders/stat_path", body=body, timeout=timeout)
         except VastAPIError as error:
             if (
                 error.status == MISSING_FOLDER_STATUS
@@ -545,10 +580,11 @@ class VASTClient:
                 ) from error
             raise
 
-    def update_quota_size(self, quota_id: int, new_size: int):
+    def update_quota_size(self, quota_id: int, new_size: int, *, timeout: RequestTimeout = None):
         """
         :param quota_id: int
         :param new_size: int in bytes
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: the API's response; a failure raises
         """
         quota_id = _require_quota_id(quota_id)
@@ -556,34 +592,52 @@ class VASTClient:
             raise TypeError("new_size must be of type int")
         # QuotaUpdate rejects a size below 1
         body = QuotaUpdate(soft_limit=new_size, hard_limit=new_size)
-        return self._call("PATCH", f"quotas/{quota_id}", body=body.model_dump(mode="json"))
+        return self._call("PATCH", f"quotas/{quota_id}", body=body.model_dump(mode="json"), timeout=timeout)
 
-    def delete_quota(self, quota_id: int):
+    def delete_quota(self, quota_id: int, *, timeout: RequestTimeout = None):
         """
+        :param quota_id: the quota's id
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: {"status": "deleted"}; a failure raises
         """
-        self._call("DELETE", f"quotas/{_require_quota_id(quota_id)}")
+        self._call("DELETE", f"quotas/{_require_quota_id(quota_id)}", timeout=timeout)
         return {"status": "deleted"}
 
-    def get_total_capacity(self):
+    def get_total_capacity(self, *, timeout: RequestTimeout = None):
         """
-        :return:
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
+        :return: the cluster's capacity, as VAST reports it
         """
-        return self._call("GET", "capacity")
+        return self._call("GET", "capacity", timeout=timeout)
 
-    def get_protected_paths(self, source_dir: Path = None):
+    def get_protected_paths(self, source_dir: Path = None, *, timeout: RequestTimeout = None):
+        """
+        All protected paths, or those for one source directory
+        :param source_dir: the directory a protected path protects
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
+        :return: list of protected paths
+        """
         if source_dir is None:
-            return self._call("GET", "protectedpaths")
+            return self._call("GET", "protectedpaths", timeout=timeout)
         query = SourceDirQuery(source_dir=source_dir).model_dump(mode="json")
-        return self._call("GET", "protectedpaths", query=query)
+        return self._call("GET", "protectedpaths", query=query, timeout=timeout)
 
-    def add_protected_path(self, name: str, source_dir: Path, protection_policy_id: int, tenant_id: int):
+    def add_protected_path(
+        self,
+        name: str,
+        source_dir: Path,
+        protection_policy_id: int,
+        tenant_id: int,
+        *,
+        timeout: RequestTimeout = None,
+    ):
         """
         Add a protected path to the storage system
         :param name: name of the protected path
         :param source_dir: source directory of the protected path
         :param protection_policy_id: id of the protection policy to use
         :param tenant_id: id of the tenant
+        :param timeout: each request's timeout (it checks for an existing one first); the client's if None
         :return: the API's response; a failure raises
         """
         ppc = ProtectedPathCreate(
@@ -593,20 +647,36 @@ class VASTClient:
             tenant_id=tenant_id,
         )
         body = ppc.model_dump(mode="json")
-        protected_paths = self.get_protected_paths(ppc.source_dir)
+        protected_paths = self.get_protected_paths(ppc.source_dir, timeout=timeout)
         if body["source_dir"] in [i["source_dir"] for i in protected_paths]:
             raise ResourceExistsError(f"This path already exists as a protected path on {self.host}!")
-        return self._call("POST", "protectedpaths", body=body)
+        return self._call("POST", "protectedpaths", body=body, timeout=timeout)
 
-    def get_protection_policies(self, name: str = None, policy_id: int = None, source_dir: Path = None):
+    def get_protection_policies(
+        self,
+        name: str = None,
+        policy_id: int = None,
+        source_dir: Path = None,
+        *,
+        timeout: RequestTimeout = None,
+    ):
+        """
+        Protection policies: one by id, or those matching a name or a source directory, or all of them,
+        in that order of preference
+        :param name: the policy's name
+        :param policy_id: the policy's id
+        :param source_dir: a directory the policy protects
+        :param timeout: this request's timeout, for a slow VMS; the client's if None
+        :return: one policy for an id, otherwise a list
+        """
         if policy_id is not None:
-            return self._call("GET", f"protectionpolicies/{policy_id}")
+            return self._call("GET", f"protectionpolicies/{policy_id}", timeout=timeout)
         if name is not None:
-            return self._call("GET", "protectionpolicies", query={"name": name})
+            return self._call("GET", "protectionpolicies", query={"name": name}, timeout=timeout)
         if source_dir is not None:
             query = SourceDirQuery(source_dir=source_dir).model_dump(mode="json")
-            return self._call("GET", "protectionpolicies", query=query)
-        return self._call("GET", "protectionpolicies")
+            return self._call("GET", "protectionpolicies", query=query, timeout=timeout)
+        return self._call("GET", "protectionpolicies", timeout=timeout)
 
     def query_catalog(
         self,
@@ -618,7 +688,7 @@ class VASTClient:
         ordering: Sequence[str] = None,
         snapshot: str = None,
         tenant_id: int = None,
-        timeout: float | urllib3.Timeout | None = CATALOG_TIMEOUT,
+        timeout: RequestTimeout = CATALOG_TIMEOUT,
     ):
         """
         Query the VAST Catalog, with GET bigcatalogconfig/query_data. The directories in /smb/gisusers/, say:

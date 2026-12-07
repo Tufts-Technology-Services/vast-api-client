@@ -4,6 +4,9 @@ import urllib3
 import vastpy
 from urllib3.exceptions import InsecureRequestWarning
 
+# what a timeout argument takes: seconds, a urllib3.Timeout for separate connect and read limits, or None
+RequestTimeout = float | urllib3.Timeout | None
+
 # The old requests client gave up after 10-30s, depending on the method
 DEFAULT_TIMEOUT = urllib3.Timeout(connect=10, read=30)
 # Catalog queries took 14-67s on the HPC VMS (2026-10-20), whatever their filters or path
@@ -11,6 +14,18 @@ CATALOG_TIMEOUT = urllib3.Timeout(connect=10, read=300)
 # One more try when the connection fails; none after a read timeout, which waiting again rarely fixes
 # and which would send a POST twice
 DEFAULT_RETRIES = urllib3.Retry(total=1, read=0)
+
+
+def validated_timeout(timeout):
+    """
+    The timeout, unchanged, once urllib3 would accept it: None, a urllib3.Timeout, or a number above 0.
+    Checked before a request, so a bad one is the caller's ValueError, not a failed request.
+    :raises ValueError: 0 or less, a bool, or anything else that isn't a number
+    """
+    if timeout is not None and not isinstance(timeout, urllib3.Timeout):
+        # urllib3's own check, and its message; a urllib3.Timeout had it when it was made
+        urllib3.Timeout(connect=timeout, read=timeout)
+    return timeout
 
 
 class TimedVASTClient(vastpy.VASTClient):
