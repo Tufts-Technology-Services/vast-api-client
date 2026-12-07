@@ -5,6 +5,7 @@ from vast_api_client.exceptions import (
     VastConnectionError,
     VastError,
     VastNotFoundError,
+    VastOutcomeUnknownError,
 )
 from vast_api_client.models import (
     ACL,
@@ -50,6 +51,7 @@ __all__ = [
     "VastCredentials",
     "VastError",
     "VastNotFoundError",
+    "VastOutcomeUnknownError",
     "ViewCreate",
     "validate_path",
 ]

@@ -103,6 +103,28 @@ def test_add_view_with_an_smb_only_group(vast, api_calls):
     ]
 
 
+def test_add_view_rejects_acls_without_a_share(vast, api_calls):
+    acl = vast.create_acl_from_str("FULL", "groups", "S-1-5-21-1", 5000)
+
+    # only a share's directory is created with ACLs: without one they'd be dropped
+    with pytest.raises(ValueError, match="share"):
+        vast.add_view(path=Path("/cluster/lab"), protocols={ProtocolEnum.NFS}, policy_id=3, acls={acl})
+    assert api_calls.requests == []
+
+
+@pytest.mark.parametrize("acls", [None, set(), []])
+def test_add_view_without_a_share_takes_no_acls(vast, api_calls, acls):
+    vast.add_view(path=Path("/cluster/lab"), protocols={ProtocolEnum.NFS}, policy_id=3, acls=acls)
+
+    assert [request[:2] for request in api_calls.requests] == [("POST", "views")]
+
+
+def test_add_view_rejects_smb_without_a_share(vast, api_calls):
+    with pytest.raises(ValueError, match="share name"):
+        vast.add_view(path=Path("/smb/lab"), protocols={ProtocolEnum.SMB}, policy_id=5)
+    assert api_calls.requests == []
+
+
 def test_add_view_with_a_share_and_no_acls(vast, api_calls):
     vast.add_view(path=Path("/smb/lab"), protocols={ProtocolEnum.SMB, ProtocolEnum.NFS}, share_name="lab$", policy_id=5)
 
@@ -181,24 +203,28 @@ def test_add_folder(vast, api_calls):
     ]
 
 
-def test_add_folder_without_a_user(vast, api_calls):
-    vast.add_folder(Path("/rstore/lab"), group="lab_group")
-
-    assert api_calls.requests == [
-        (
-            "POST",
-            "folders/create_folder",
-            None,
-            {"path": "/rstore/lab", "owner_is_group": False, "user": None, "group": "lab_group"},
-        )
-    ]
+# VAST's create_folder takes user, group and owner_is_group all together or not at all; a user of None
+# fails inside VAST (HTTP 400, "int() argument must be ... not 'NoneType'", HPC VMS 2026-12-07)
+def test_add_folder_needs_a_user(vast, api_calls):
+    with pytest.raises(TypeError):
+        vast.add_folder(Path("/rstore/lab"), group="lab_group")
+    assert api_calls.requests == []
 
 
+@pytest.mark.parametrize("user", [None, ""])
+def test_add_folder_rejects_an_empty_user(vast, api_calls, user):
+    with pytest.raises(ValueError, match="user"):
+        vast.add_folder(Path("/rstore/lab"), group="lab_group", user=user)
+    assert api_calls.requests == []
+
+
+# PATCH folders/modify_folder changes an existing folder, with only the fields given; POST create_folder
+# refuses a partial body (HTTP 400, "Either all 3 of user, group, owner_is_group ..."). HPC VMS 2026-12-07.
 def test_modify_folder_without_a_user(vast, api_calls):
     vast.modify_folder(Path("/rstore/lab"), group="lab_group")
 
     assert api_calls.requests == [
-        ("POST", "folders/create_folder", None, {"path": "/rstore/lab", "group": "lab_group"})
+        ("PATCH", "folders/modify_folder", None, {"path": "/rstore/lab", "group": "lab_group"})
     ]
 
 
@@ -206,8 +232,20 @@ def test_modify_folder(vast, api_calls):
     vast.modify_folder(Path("/rstore/lab"), group="lab_group", user="jdoe01")
 
     assert api_calls.requests == [
-        ("POST", "folders/create_folder", None, {"path": "/rstore/lab", "user": "jdoe01", "group": "lab_group"})
+        ("PATCH", "folders/modify_folder", None, {"path": "/rstore/lab", "user": "jdoe01", "group": "lab_group"})
     ]
+
+
+def test_modify_folder_of_a_missing_path_is_not_found(vast, api_calls):
+    # VAST's answer on the HPC VMS: 404 {"detail": "Path wasn't found"}
+    api_calls.responses.append(
+        VastNotFoundError(
+            status=404, method="PATCH", endpoint="folders/modify_folder", body='{"detail":"Path wasn\'t found"}'
+        )
+    )
+
+    with pytest.raises(VastNotFoundError):
+        vast.modify_folder(Path("/rstore/missing"), group="lab_group")
 
 
 def test_get_folder(vast, api_calls):
@@ -299,6 +337,31 @@ def test_add_protected_path_that_exists(vast, api_calls):
     assert [request[0] for request in api_calls.requests] == ["GET"]
 
 
+def test_add_protected_path_that_exists_with_a_trailing_slash(vast, api_calls):
+    api_calls.responses.append([{"source_dir": "/rstore/lab/"}])
+
+    with pytest.raises(ResourceExistsError):
+        vast.add_protected_path(name="lab", source_dir=Path("/rstore/lab"), protection_policy_id=6, tenant_id=1)
+    assert [request[0] for request in api_calls.requests] == ["GET"]
+
+
+def test_add_protected_path_that_exists_on_a_page(vast, api_calls):
+    api_calls.responses.append({"count": 1, "next": None, "results": [{"source_dir": "/rstore/lab"}]})
+
+    with pytest.raises(ResourceExistsError):
+        vast.add_protected_path(name="lab", source_dir=Path("/rstore/lab"), protection_policy_id=6, tenant_id=1)
+    assert [request[0] for request in api_calls.requests] == ["GET"]
+
+
+@pytest.mark.parametrize("answer", [None, {"detail": "no list here"}])
+def test_add_protected_path_with_an_unreadable_listing_adds_nothing(vast, api_calls, answer):
+    api_calls.responses.append(answer)
+
+    with pytest.raises(VastError):
+        vast.add_protected_path(name="lab", source_dir=Path("/rstore/lab"), protection_policy_id=6, tenant_id=1)
+    assert [request[0] for request in api_calls.requests] == ["GET"]
+
+
 def test_get_protection_policies(vast, api_calls):
     vast.get_protection_policies(policy_id=14)
     vast.get_protection_policies(name="daily")
@@ -311,6 +374,22 @@ def test_get_protection_policies(vast, api_calls):
         ("GET", "protectionpolicies", {"source_dir": "/rstore/lab"}, None),
         ("GET", "protectionpolicies", None, None),
     ]
+
+
+def test_get_protection_policies_takes_id_zero(vast, api_calls):
+    vast.get_protection_policies(policy_id=0)
+
+    assert api_calls.requests == [("GET", "protectionpolicies/0", None, None)]
+
+
+@pytest.mark.parametrize(
+    "policy_id, error",
+    [(True, TypeError), (2.5, TypeError), ("3", TypeError), ("3/../../views", TypeError), (-1, ValueError)],
+)
+def test_get_protection_policies_rejects_a_bad_id(vast, api_calls, policy_id, error):
+    with pytest.raises(error):
+        vast.get_protection_policies(policy_id=policy_id)
+    assert api_calls.requests == []
 
 
 def test_query_catalog(vast, api_calls):

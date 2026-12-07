@@ -128,6 +128,13 @@ class ViewCreate(BaseModel):
     def serialize_protocols(self, protocols: frozenset[ProtocolEnum], _info):
         return sorted(protocol.value for protocol in protocols)
 
+    # here rather than on ShareCreate, so a plain view with SMB is refused before it's sent
+    @model_validator(mode="after")
+    def share_if_smb(self):
+        if ProtocolEnum.SMB in self.protocols and getattr(self, "share", None) is None:
+            raise ValueError("SMB views require a share name")
+        return self
+
 
 class ShareCreate(ViewCreate):
     """a view with an SMB share: ViewCreate's fields, plus the share name and the ACLs for the new directory"""
@@ -152,12 +159,6 @@ class ShareCreate(ViewCreate):
             raise ValueError("share_name must end with '$'")
         else:
             return share
-
-    @model_validator(mode="after")
-    def share_if_smb(self) -> "ShareCreate":
-        if ProtocolEnum.SMB in self.protocols and self.share is None:
-            raise ValueError("SMB views require a share name")
-        return self
 
 
 class ProtectionPolicyFrame(BaseModel):
