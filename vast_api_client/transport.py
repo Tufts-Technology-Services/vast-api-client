@@ -14,6 +14,23 @@ CATALOG_TIMEOUT = urllib3.Timeout(connect=10, read=300)
 # One more try when the connection fails; none after a read timeout, which waiting again rarely fixes
 # and which would send a POST twice
 DEFAULT_RETRIES = urllib3.Retry(total=1, read=0)
+# the only methods sent again once a request has gone out: they change nothing on VAST
+READ_ONLY_RETRY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+
+
+def change_safe_retries(retries):
+    """
+    retries as a urllib3.Retry that never sends a change twice: only reads are retried once a request
+    has gone out, and an SSL error, which can come partway through an answer, isn't retried at all.
+    A failed connection is still retried, as nothing was sent.
+    :param retries: a count, a urllib3.Retry, False for none, or None for urllib3's default
+    """
+    retry = urllib3.Retry.from_int(retries)
+    # urllib3 retries DELETE and PUT after a read error by default; None there means every method
+    allowed = READ_ONLY_RETRY_METHODS
+    if retry.allowed_methods is not None:
+        allowed = frozenset(method.upper() for method in retry.allowed_methods) & READ_ONLY_RETRY_METHODS
+    return retry.new(allowed_methods=allowed, other=0)
 
 
 def validated_timeout(timeout):
@@ -38,7 +55,7 @@ class TimedVASTClient(vastpy.VASTClient):
     def __init__(self, *args, timeout=DEFAULT_TIMEOUT, retries=DEFAULT_RETRIES, **kwargs):
         super().__init__(*args, **kwargs)
         self._timeout = timeout
-        self._retries = retries
+        self._retries = change_safe_retries(retries)
 
     def __getitem__(self, part):
         # vastpy builds the child from its own constructor arguments, which don't include these

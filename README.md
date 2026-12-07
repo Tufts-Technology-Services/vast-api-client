@@ -23,14 +23,17 @@ more. Change these with `timeout=` (seconds, or a `urllib3.Timeout`) and `retrie
 slow call: `vast.get_quotas(timeout=urllib3.Timeout(connect=10, read=120))`. `None` means something
 different in the two places: given to the client it waits indefinitely, but given to a method (or left out)
 it means the client's timeout. A timeout of 0 or less, or a bool, raises `ValueError` before anything is
-sent. vastpy has no timeout of its own yet, so `vast_api_client.transport.TimedVASTClient` adds one to a
-copy of its `request()`; it goes once vastpy takes a timeout.
+sent. Whatever `retries=` says, a change (POST, PATCH, PUT or DELETE) is never sent again once it has gone
+out, and an SSL error is never retried; only reads and failed connections are. vastpy has no timeout of its
+own yet, so `vast_api_client.transport.TimedVASTClient` adds one to a copy of its `request()`; it goes once
+vastpy takes a timeout.
 
 Failed requests raise `VastAPIError` (`VastNotFoundError` for a 404) or `VastConnectionError`, all subclasses
 of `VastError`. A timeout only stops the wait, not VAST: a change (POST, PATCH or DELETE) that was sent but
-got no answer in time raises `VastOutcomeUnknownError`, a `VastConnectionError`, because VAST may still have
-made it. Check what's there before trying again; the client never sends it twice itself. Endpoints without a
-wrapper method are reachable through vastpy directly: `vast.api['clusters'].get()`.
+got no answer, because it timed out or the connection dropped, raises `VastOutcomeUnknownError`, a
+`VastConnectionError`, because VAST may still have made it. Check what's there before trying again; the
+client never sends it twice itself. Endpoints without a wrapper method are reachable through vastpy
+directly: `vast.api['clusters'].get()`.
 
 Wrapped endpoints, each validating its request with a pydantic model before anything is sent:
 - quotas: `get_quotas`, `get_quota` (one, by id, with its `system_id`, `default_user_quota` and user

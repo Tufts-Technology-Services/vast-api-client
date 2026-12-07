@@ -83,11 +83,15 @@ def _is_whole_number(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_read_timeout(error: urllib3.exceptions.HTTPError) -> bool:
-    """The request was sent and the answer didn't come in time: urllib3's own error, or the reason retries ran out"""
+def _is_sent_without_answer(error: urllib3.exceptions.HTTPError) -> bool:
+    """
+    The request went out but no answer came: a read timeout, or the connection dropped or reset (urllib3's
+    ProtocolError). urllib3's own error, or the reason retries ran out. Not an SSL error: one from a failed
+    handshake, when nothing was sent, looks the same as one partway through an answer.
+    """
     if isinstance(error, urllib3.exceptions.MaxRetryError):
         error = error.reason
-    return isinstance(error, urllib3.exceptions.ReadTimeoutError)
+    return isinstance(error, (urllib3.exceptions.ReadTimeoutError, urllib3.exceptions.ProtocolError))
 
 
 def _is_read_only(method: str, endpoint: str) -> bool:
@@ -210,7 +214,9 @@ class VASTClient:
             anything but true, 1 or yes
         :param timeout: seconds, or a urllib3.Timeout for separate connect and read limits (default 10s to
             connect, 30s to read). None waits indefinitely.
-        :param retries: retries, or a urllib3.Retry (default: one more try if the connection fails)
+        :param retries: retries, or a urllib3.Retry (default: one more try if the connection fails). Whatever
+            is given, a change (POST, PATCH, PUT, DELETE) is never sent again once it has gone out, and an SSL
+            error is never retried
         :raises ValueError: a timeout urllib3 won't take: 0 or less, a bool, or not a number
         """
         credentials = VastCredentials(user=user, password=password, token=token, tenant=tenant)
@@ -259,7 +265,8 @@ class VASTClient:
         :raises VastNotFoundError: the API answered 404
         :raises VastAPIError: the API answered with another non-2xx status
         :raises VastConnectionError: no HTTP answer: connection refused, TLS failure, etc.
-        :raises VastOutcomeUnknownError: a change that was sent but got no answer in time; it may have happened
+        :raises VastOutcomeUnknownError: a change that was sent but got no answer (a timeout or a dropped
+            connection); it may have happened
         :raises VastError: an answer that couldn't be read: malformed JSON
         :raises ValueError: query parameters with POST or PATCH, or a timeout urllib3 won't take (0 or less, a bool);
             nothing is sent
@@ -280,9 +287,9 @@ class VASTClient:
                 body=failure.data.decode("utf-8", errors="replace"),
             ) from failure
         except urllib3.exceptions.HTTPError as error:
-            if _is_read_timeout(error) and not _is_read_only(method, endpoint):
+            if _is_sent_without_answer(error) and not _is_read_only(method, endpoint):
                 raise VastOutcomeUnknownError(
-                    f"{method} {endpoint} on {self.host}: no answer in time, so VAST may have made the change;"
+                    f"{method} {endpoint} on {self.host}: sent, but no answer came, so VAST may have made the change;"
                     f" check before trying again: {error}"
                 ) from error
             raise VastConnectionError(f"{method} {endpoint} on {self.host} failed: {error}") from error

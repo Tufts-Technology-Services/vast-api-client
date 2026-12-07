@@ -4,6 +4,7 @@ urllib3.PoolManager is replaced with a fake, so nothing leaves the process.
 """
 
 import base64
+import http.client
 import json
 import logging
 import pickle
@@ -25,7 +26,7 @@ from vast_api_client import (
     VastNotFoundError,
     VastOutcomeUnknownError,
 )
-from vast_api_client.transport import TimedVASTClient, validated_timeout
+from vast_api_client.transport import DEFAULT_RETRIES, TimedVASTClient, change_safe_retries, validated_timeout
 
 HOST = "vast.example.edu"
 
@@ -263,6 +264,13 @@ def read_timeout():
     return urllib3.exceptions.ReadTimeoutError(None, "/api/v7/quotas/", "Read timed out. (read timeout=30)")
 
 
+def connection_dropped():
+    # what urllib3 makes of a reset, or a server closing the connection without an answer
+    return urllib3.exceptions.ProtocolError(
+        "Connection aborted.", http.client.RemoteDisconnected("Remote end closed connection without response")
+    )
+
+
 def connection_refused():
     return urllib3.exceptions.NewConnectionError(None, "connection refused")
 
@@ -276,10 +284,11 @@ def after_retries(error):
     return urllib3.exceptions.MaxRetryError(None, "/api/v7/quotas/", reason=error)
 
 
+@pytest.mark.parametrize("sent_error", [read_timeout, connection_dropped])
 @pytest.mark.parametrize("wrap", [bare, after_retries])
 @pytest.mark.parametrize("method, endpoint", [("POST", "quotas"), ("PATCH", "quotas/5"), ("DELETE", "quotas/5")])
-def test_a_change_that_times_out_waiting_for_an_answer_may_have_happened(client, vms, method, endpoint, wrap):
-    transport_error = wrap(read_timeout())
+def test_a_change_sent_without_an_answer_may_have_happened(client, vms, method, endpoint, wrap, sent_error):
+    transport_error = wrap(sent_error())
     vms.fail_with(transport_error)
 
     with pytest.raises(VastOutcomeUnknownError, match=f"{method} {endpoint}") as caught:
@@ -290,6 +299,7 @@ def test_a_change_that_times_out_waiting_for_an_answer_may_have_happened(client,
     assert caught.value.__cause__ is transport_error
 
 
+@pytest.mark.parametrize("sent_error", [read_timeout, connection_dropped])
 @pytest.mark.parametrize("wrap", [bare, after_retries])
 @pytest.mark.parametrize(
     "method, endpoint",
@@ -299,8 +309,8 @@ def test_a_change_that_times_out_waiting_for_an_answer_may_have_happened(client,
         ("POST", "folders/stat_path"),
     ],
 )
-def test_a_read_that_times_out_is_a_plain_connection_error(client, vms, method, endpoint, wrap):
-    vms.fail_with(wrap(read_timeout()))
+def test_a_read_without_an_answer_is_a_plain_connection_error(client, vms, method, endpoint, wrap, sent_error):
+    vms.fail_with(wrap(sent_error()))
 
     with pytest.raises(VastConnectionError) as caught:
         client._call(method, endpoint, body={"path": "/x"} if method == "POST" else None)
@@ -396,7 +406,7 @@ def test_timeout_and_retries_can_be_set(vms):
     VASTClient(HOST, "alice", "secret", timeout=5, retries=0)._call("GET", "quotas")
 
     assert vms.pool_settings[0]["timeout"] == 5
-    assert vms.pool_settings[0]["retries"] == 0
+    assert vms.pool_settings[0]["retries"].total == 0
 
 
 BAD_TIMEOUTS = [0, -1, 0.0, True, "5"]
@@ -433,6 +443,80 @@ def test_a_bad_per_call_timeout_is_the_callers_error_and_nothing_is_sent(client,
     # not reported as VAST's fault: VastError is the client's error for a bad answer
     assert not isinstance(raised.value, VastError)
     assert vms.requests == []
+
+
+def test_an_ssl_error_on_a_change_is_a_plain_connection_error(client, vms):
+    # it can't be told apart from a failed handshake, when nothing was sent
+    vms.fail_with(after_retries(urllib3.exceptions.SSLError("record layer failure")))
+
+    with pytest.raises(VastConnectionError) as caught:
+        client._call("POST", "quotas", body={"name": "lab"})
+
+    assert not isinstance(caught.value, VastOutcomeUnknownError)
+
+
+# retries never send a change twice
+
+CHANGES = ["POST", "PATCH", "PUT", "DELETE"]
+SENT_ERRORS = [read_timeout, connection_dropped]
+
+
+def is_sent_again(retry, method, error):
+    """Whether urllib3, with this Retry, would send the request again after this error"""
+    try:
+        retry.increment(method, "/api/v7/quotas/", error=error)
+    except (urllib3.exceptions.MaxRetryError, type(error)):
+        return False
+    return True
+
+
+@pytest.mark.parametrize(
+    "retries",
+    [
+        3,
+        None,
+        urllib3.Retry(3),
+        urllib3.Retry(total=3, allowed_methods=None),
+        urllib3.Retry(3, allowed_methods={"GET", "DELETE"}),
+    ],
+    ids=["count", "urllib3 default", "Retry", "every method", "Retry allowing DELETE"],
+)
+@pytest.mark.parametrize("method", CHANGES)
+@pytest.mark.parametrize("sent_error", SENT_ERRORS)
+def test_a_change_is_never_sent_again_after_it_went_out(retries, method, sent_error):
+    assert not is_sent_again(change_safe_retries(retries), method, sent_error())
+
+
+@pytest.mark.parametrize("method", ["POST", "GET"])
+def test_an_ssl_error_is_never_retried(method):
+    assert not is_sent_again(change_safe_retries(3), method, urllib3.exceptions.SSLError("record layer failure"))
+
+
+@pytest.mark.parametrize("sent_error", SENT_ERRORS)
+def test_a_read_is_still_retried_when_retries_allow(sent_error):
+    assert is_sent_again(change_safe_retries(3), "GET", sent_error())
+
+
+@pytest.mark.parametrize("method", CHANGES)
+def test_a_change_that_never_connected_is_still_retried(method):
+    assert is_sent_again(change_safe_retries(3), method, connection_refused())
+
+
+def test_change_safe_retries_keeps_the_defaults(client):
+    retry = change_safe_retries(DEFAULT_RETRIES)
+
+    assert (retry.total, retry.read) == (1, 0)
+
+
+def test_no_retries_stays_none():
+    assert change_safe_retries(False).total is False
+
+
+@pytest.mark.parametrize("retries", [3, urllib3.Retry(3)])
+def test_client_retries_never_send_a_change_twice(vms, retries):
+    VASTClient(HOST, "alice", "secret", retries=retries)._call("DELETE", "quotas/5")
+
+    assert not is_sent_again(vms.pool_settings[0]["retries"], "DELETE", read_timeout())
 
 
 def test_timeout_is_kept_by_child_clients(vms):

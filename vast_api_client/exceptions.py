@@ -55,8 +55,9 @@ class VastConnectionError(VastError):
 
 class VastOutcomeUnknownError(VastConnectionError):
     """
-    A change was sent but no answer came in time (a read timeout), so VAST may have made it: check before
-    trying again. Not raised for a read, which changes nothing, or for a request that was never sent.
+    A change was sent but no answer came (a read timeout, or the connection dropped or reset), so VAST may
+    have made it: check before trying again. Not raised for a read, which changes nothing, for a request that
+    was never sent, or for an SSL error, which can't be told apart from a failed handshake.
     """
 
 
