@@ -27,7 +27,10 @@ sent. vastpy has no timeout of its own yet, so `vast_api_client.transport.TimedV
 copy of its `request()`; it goes once vastpy takes a timeout.
 
 Failed requests raise `VastAPIError` (`VastNotFoundError` for a 404) or `VastConnectionError`, all subclasses
-of `VastError`. Endpoints without a wrapper method are reachable through vastpy directly: `vast.api['clusters'].get()`.
+of `VastError`. A timeout only stops the wait, not VAST: a change (POST, PATCH or DELETE) that was sent but
+got no answer in time raises `VastOutcomeUnknownError`, a `VastConnectionError`, because VAST may still have
+made it. Check what's there before trying again; the client never sends it twice itself. Endpoints without a
+wrapper method are reachable through vastpy directly: `vast.api['clusters'].get()`.
 
 Wrapped endpoints, each validating its request with a pydantic model before anything is sent:
 - quotas: `get_quotas`, `get_quota` (one, by id, with its `system_id`, `default_user_quota` and user

@@ -51,5 +51,12 @@ class VastConnectionError(VastError):
     """The request never got an HTTP answer: connection, TLS or protocol failure. Chained from urllib3's error."""
 
 
+class VastOutcomeUnknownError(VastConnectionError):
+    """
+    A change was sent but no answer came in time (a read timeout), so VAST may have made it: check before
+    trying again. Not raised for a read, which changes nothing, or for a request that was never sent.
+    """
+
+
 class ResourceExistsError(VastError, ValueError):
     """The resource to be created already exists."""

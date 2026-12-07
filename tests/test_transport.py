@@ -17,7 +17,14 @@ import pytest
 import urllib3
 import vastpy
 
-from vast_api_client import VastAPIError, VASTClient, VastConnectionError, VastError, VastNotFoundError
+from vast_api_client import (
+    VastAPIError,
+    VASTClient,
+    VastConnectionError,
+    VastError,
+    VastNotFoundError,
+    VastOutcomeUnknownError,
+)
 from vast_api_client.transport import TimedVASTClient, validated_timeout
 
 HOST = "vast.example.edu"
@@ -250,6 +257,65 @@ def test_transport_errors_raise_connection_error(client, vms, transport_error):
     with pytest.raises(VastConnectionError, match="GET quotas") as caught:
         client._call("GET", "quotas")
     assert caught.value.__cause__ is transport_error
+
+
+def read_timeout():
+    return urllib3.exceptions.ReadTimeoutError(None, "/api/v7/quotas/", "Read timed out. (read timeout=30)")
+
+
+def connection_refused():
+    return urllib3.exceptions.NewConnectionError(None, "connection refused")
+
+
+# urllib3 raises the error itself with retries off, and wraps it in MaxRetryError once retries run out
+def bare(error):
+    return error
+
+
+def after_retries(error):
+    return urllib3.exceptions.MaxRetryError(None, "/api/v7/quotas/", reason=error)
+
+
+@pytest.mark.parametrize("wrap", [bare, after_retries])
+@pytest.mark.parametrize("method, endpoint", [("POST", "quotas"), ("PATCH", "quotas/5"), ("DELETE", "quotas/5")])
+def test_a_change_that_times_out_waiting_for_an_answer_may_have_happened(client, vms, method, endpoint, wrap):
+    transport_error = wrap(read_timeout())
+    vms.fail_with(transport_error)
+
+    with pytest.raises(VastOutcomeUnknownError, match=f"{method} {endpoint}") as caught:
+        client._call(method, endpoint, body={"name": "lab"} if method != "DELETE" else None)
+
+    # still a VastConnectionError, so code that catches those carries on as before
+    assert isinstance(caught.value, VastConnectionError)
+    assert caught.value.__cause__ is transport_error
+
+
+@pytest.mark.parametrize("wrap", [bare, after_retries])
+@pytest.mark.parametrize(
+    "method, endpoint",
+    [
+        ("GET", "quotas"),
+        # get_folder's stat_path is a POST, but only reads
+        ("POST", "folders/stat_path"),
+    ],
+)
+def test_a_read_that_times_out_is_a_plain_connection_error(client, vms, method, endpoint, wrap):
+    vms.fail_with(wrap(read_timeout()))
+
+    with pytest.raises(VastConnectionError) as caught:
+        client._call(method, endpoint, body={"path": "/x"} if method == "POST" else None)
+
+    assert not isinstance(caught.value, VastOutcomeUnknownError)
+
+
+@pytest.mark.parametrize("wrap", [bare, after_retries])
+def test_a_change_that_never_connected_is_a_plain_connection_error(client, vms, wrap):
+    vms.fail_with(wrap(connection_refused()))
+
+    with pytest.raises(VastConnectionError) as caught:
+        client._call("POST", "quotas", body={"name": "lab"})
+
+    assert not isinstance(caught.value, VastOutcomeUnknownError)
 
 
 def test_empty_204_returns_none(client, vms):

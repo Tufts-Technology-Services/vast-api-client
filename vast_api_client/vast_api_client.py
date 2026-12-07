@@ -20,6 +20,7 @@ from vast_api_client.exceptions import (
     VastConnectionError,
     VastError,
     VastNotFoundError,
+    VastOutcomeUnknownError,
 )
 from vast_api_client.models import (
     ACL,
@@ -67,6 +68,9 @@ MISSING_FOLDER_DETAIL = "path wasn't found"
 
 # urllib3 puts fields in the query string for these methods; for any other it would send them as a form body
 QUERY_STRING_METHODS = {"GET", "HEAD", "OPTIONS", "DELETE"}
+# requests that change nothing on VAST: the reading methods, and POSTs that only read
+READ_ONLY_METHODS = {"GET", "HEAD", "OPTIONS"}
+READ_ONLY_POST_ENDPOINTS = {"folders/stat_path"}
 
 
 def _verify_certs_from_env() -> bool:
@@ -77,6 +81,17 @@ def _verify_certs_from_env() -> bool:
 def _is_whole_number(value) -> bool:
     """An int, but not a bool, which Python counts as one: get_quota(True) would ask for quotas/True."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_read_timeout(error: urllib3.exceptions.HTTPError) -> bool:
+    """The request was sent and the answer didn't come in time: urllib3's own error, or the reason retries ran out"""
+    if isinstance(error, urllib3.exceptions.MaxRetryError):
+        error = error.reason
+    return isinstance(error, urllib3.exceptions.ReadTimeoutError)
+
+
+def _is_read_only(method: str, endpoint: str) -> bool:
+    return method in READ_ONLY_METHODS or (method == "POST" and endpoint in READ_ONLY_POST_ENDPOINTS)
 
 
 def _require_quota_id(quota_id) -> int:
@@ -242,6 +257,7 @@ class VASTClient:
         :raises VastNotFoundError: the API answered 404
         :raises VastAPIError: the API answered with another non-2xx status
         :raises VastConnectionError: no HTTP answer: connection refused, TLS failure, etc.
+        :raises VastOutcomeUnknownError: a change that was sent but got no answer in time; it may have happened
         :raises VastError: an answer that couldn't be read: malformed JSON, or an error body that isn't UTF-8
         :raises ValueError: query parameters with POST or PATCH, or a timeout urllib3 won't take (0 or less, a bool);
             nothing is sent
@@ -262,6 +278,11 @@ class VASTClient:
                 body=failure.data.decode("utf-8", errors="replace"),
             ) from failure
         except urllib3.exceptions.HTTPError as error:
+            if _is_read_timeout(error) and not _is_read_only(method, endpoint):
+                raise VastOutcomeUnknownError(
+                    f"{method} {endpoint} on {self.host}: no answer in time, so VAST may have made the change;"
+                    f" check before trying again: {error}"
+                ) from error
             raise VastConnectionError(f"{method} {endpoint} on {self.host} failed: {error}") from error
         except ValueError as error:
             # vastpy's json.loads of a malformed body, or RESTFailure decoding a non-UTF-8 error body
