@@ -84,7 +84,9 @@ class TimedVASTClient(vastpy.VASTClient):
             method, f"https://{self._address}/{self._url}{version_path}/", headers=headers, fields=fields, body=data
         )
         if r.status not in vastpy.SUCCESS_CODES:
-            raise vastpy.RESTFailure(method, self._url, fields, r.status, r.data)
+            # vastpy's RESTFailure decodes the body strictly, and would lose the status to a UnicodeDecodeError
+            error_body = r.data.decode("utf-8", errors="replace").encode("utf-8")
+            raise vastpy.RESTFailure(method, self._url, fields, r.status, error_body)
         data = r.data
         if "application/json" in r.headers.get("Content-Type", "") and data:
             return json.loads(data.decode("utf-8"))

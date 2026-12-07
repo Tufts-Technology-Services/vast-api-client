@@ -94,16 +94,18 @@ def _is_read_only(method: str, endpoint: str) -> bool:
     return method in READ_ONLY_METHODS or (method == "POST" and endpoint in READ_ONLY_POST_ENDPOINTS)
 
 
-def _require_quota_id(quota_id) -> int:
+def _require_object_id(object_id, label: str) -> int:
     """
-    A quota id as quotas/<id> needs it. :raises TypeError: not an int (a bool included)
+    An id as an endpoint such as quotas/<id> needs it, checked before it goes into the URL.
+    :param label: the argument's name, for the error: "quota_id"
+    :raises TypeError: not an int (a bool or a numeric string included)
     :raises ValueError: negative
     """
-    if not _is_whole_number(quota_id):
-        raise TypeError("quota_id must be of type int")
-    if quota_id < 0:
-        raise ValueError(f"quota_id can't be negative: {quota_id}")
-    return quota_id
+    if not _is_whole_number(object_id):
+        raise TypeError(f"{label} must be of type int")
+    if object_id < 0:
+        raise ValueError(f"{label} can't be negative: {object_id}")
+    return object_id
 
 
 def _user_quota_key(entry) -> tuple | None:
@@ -258,7 +260,7 @@ class VASTClient:
         :raises VastAPIError: the API answered with another non-2xx status
         :raises VastConnectionError: no HTTP answer: connection refused, TLS failure, etc.
         :raises VastOutcomeUnknownError: a change that was sent but got no answer in time; it may have happened
-        :raises VastError: an answer that couldn't be read: malformed JSON, or an error body that isn't UTF-8
+        :raises VastError: an answer that couldn't be read: malformed JSON
         :raises ValueError: query parameters with POST or PATCH, or a timeout urllib3 won't take (0 or less, a bool);
             nothing is sent
         """
@@ -285,7 +287,7 @@ class VASTClient:
                 ) from error
             raise VastConnectionError(f"{method} {endpoint} on {self.host} failed: {error}") from error
         except ValueError as error:
-            # vastpy's json.loads of a malformed body, or RESTFailure decoding a non-UTF-8 error body
+            # vastpy's json.loads of a malformed body
             raise VastError(f"{method} {endpoint} on {self.host}: unreadable response: {error}") from error
         # vastpy returns raw bytes unless the Content-Type says JSON: b"" for a 204, but also JSON
         # under another Content-Type, which the old requests transport parsed regardless
@@ -318,7 +320,7 @@ class VASTClient:
         :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: the quota
         """
-        return self._call("GET", f"quotas/{_require_quota_id(quota_id)}", timeout=timeout)
+        return self._call("GET", f"quotas/{_require_object_id(quota_id, 'quota_id')}", timeout=timeout)
 
     def get_user_quotas(
         self,
@@ -483,13 +485,16 @@ class VASTClient:
         :param protocols: set of protocols to be used with the view
         :param policy_id: policy to use with the view. create a new enum value if needed
         :param share_name: name of the share to be used with the view. must end with '$' if specified
-        :param acls: set of ACLs to be used with the view.
+        :param acls: set of ACLs for the share's new directory; only with a share_name, else ValueError
         :param dry_run: if True, will not actually create the view
         :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: the API's response, or None on a dry run; a failure raises
         """
         # --gid-inheritance linux|bsd ; default is linux, but we should select bsd. new files inherit the gid of the parent directory
         if share_name is None:
+            if acls:
+                # only ShareCreate sends create_dir_acls: without a share they'd be dropped without a word
+                raise ValueError("acls are only sent with a share: give a share_name, or leave acls out")
             vc = ViewCreate(path=path, protocols=protocols, policy_id=policy_id)
         else:
             vc = ShareCreate(
@@ -608,7 +613,7 @@ class VASTClient:
         :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: the API's response; a failure raises
         """
-        quota_id = _require_quota_id(quota_id)
+        quota_id = _require_object_id(quota_id, "quota_id")
         if not _is_whole_number(new_size):
             raise TypeError("new_size must be of type int")
         # QuotaUpdate rejects a size below 1
@@ -621,7 +626,7 @@ class VASTClient:
         :param timeout: this request's timeout, for a slow VMS; the client's if None
         :return: {"status": "deleted"}; a failure raises
         """
-        self._call("DELETE", f"quotas/{_require_quota_id(quota_id)}", timeout=timeout)
+        self._call("DELETE", f"quotas/{_require_object_id(quota_id, 'quota_id')}", timeout=timeout)
         return {"status": "deleted"}
 
     def get_total_capacity(self, *, timeout: RequestTimeout = None):
@@ -668,8 +673,14 @@ class VASTClient:
             tenant_id=tenant_id,
         )
         body = ppc.model_dump(mode="json")
-        protected_paths = self.get_protected_paths(ppc.source_dir, timeout=timeout)
-        if body["source_dir"] in [i["source_dir"] for i in protected_paths]:
+        # every page, and VastError for a listing that isn't one, rather than a duplicate POST
+        query = SourceDirQuery(source_dir=ppc.source_dir).model_dump(mode="json")
+        protected_paths = self._get_all_pages("protectedpaths", query, timeout=timeout)
+        # VAST may keep a directory with a trailing slash; ours never has one
+        existing = {
+            str(entry.get("source_dir", "")).rstrip("/") for entry in protected_paths if isinstance(entry, dict)
+        }
+        if body["source_dir"] in existing:
             raise ResourceExistsError(f"This path already exists as a protected path on {self.host}!")
         return self._call("POST", "protectedpaths", body=body, timeout=timeout)
 
@@ -691,6 +702,7 @@ class VASTClient:
         :return: one policy for an id, otherwise a list
         """
         if policy_id is not None:
+            policy_id = _require_object_id(policy_id, "policy_id")
             return self._call("GET", f"protectionpolicies/{policy_id}", timeout=timeout)
         if name is not None:
             return self._call("GET", "protectionpolicies", query={"name": name}, timeout=timeout)

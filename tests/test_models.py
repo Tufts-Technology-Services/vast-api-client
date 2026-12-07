@@ -75,11 +75,10 @@ def test_view_accepts_protocols_as_any_collection(protocols):
     assert view.model_dump(mode="json")["protocols"] == ["NFS"]
 
 
-@pytest.mark.parametrize("model", [ViewCreate, make_share])
-def test_protocols_serialize_sorted(model):
-    kwargs = {"path": Path("/smb/lab"), "policy_id": 5}
-    first = model(**kwargs, protocols=[ProtocolEnum.SMB, ProtocolEnum.NFS])
-    second = model(**kwargs, protocols=[ProtocolEnum.NFS, ProtocolEnum.SMB])
+# ViewCreate's serializer, through ShareCreate: a plain view can't have both protocols, since SMB needs a share
+def test_protocols_serialize_sorted():
+    first = make_share(protocols=[ProtocolEnum.SMB, ProtocolEnum.NFS])
+    second = make_share(protocols=[ProtocolEnum.NFS, ProtocolEnum.SMB])
 
     assert first.model_dump(mode="json")["protocols"] == ["NFS", "SMB"]
     assert second.model_dump(mode="json") == first.model_dump(mode="json")
@@ -181,6 +180,12 @@ def test_share_name_must_end_in_dollar():
 def test_smb_share_needs_a_share_name():
     with pytest.raises(ValueError):
         make_share(share=None)
+
+
+@pytest.mark.parametrize("protocols", [[ProtocolEnum.SMB], [ProtocolEnum.SMB, ProtocolEnum.NFS]])
+def test_smb_view_needs_a_share(protocols):
+    with pytest.raises(ValueError, match="share name"):
+        ViewCreate(path=Path("/smb/lab"), policy_id=5, protocols=protocols)
 
 
 def test_nfs_only_share_needs_no_share_name():

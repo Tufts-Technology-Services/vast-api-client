@@ -40,7 +40,9 @@ class VastAPIError(VastError):
             error_body = json.loads(self.body)
         except ValueError:
             return None
-        return error_body.get(name) if isinstance(error_body, dict) else None
+        value = error_body.get(name) if isinstance(error_body, dict) else None
+        # text only: callers test it with `in` and compare it with strings
+        return value if isinstance(value, str) else None
 
 
 class VastNotFoundError(VastAPIError):

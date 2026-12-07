@@ -341,11 +341,19 @@ def test_malformed_json_raises_vast_error(client, vms):
     assert isinstance(caught.value.__cause__, ValueError)
 
 
-def test_non_utf8_error_body_raises_vast_error(client, vms):
+def test_non_utf8_error_body_keeps_its_status(client, vms):
     vms.reply_raw(b"\xff\xfe bad gateway", status=502, content_type="text/html")
-    with pytest.raises(VastError) as caught:
+    with pytest.raises(VastAPIError) as caught:
         client._call("GET", "quotas")
-    assert isinstance(caught.value.__cause__, UnicodeDecodeError)
+    assert caught.value.status == 502
+    assert caught.value.body == "\ufffd\ufffd bad gateway"
+
+
+def test_non_utf8_404_is_not_found(client, vms):
+    vms.reply_raw("<html>Seite nicht gefunden: \xe4</html>".encode("latin-1"), status=404, content_type="text/html")
+    with pytest.raises(VastNotFoundError) as caught:
+        client.get_quota(5)
+    assert caught.value.status == 404
 
 
 def test_delete_quota(client, vms):
@@ -619,6 +627,21 @@ def test_api_error_code(body, code):
 )
 def test_api_error_detail(body, detail):
     assert VastAPIError(status=503, method="GET", endpoint="quotas", body=body).detail == detail
+
+
+@pytest.mark.parametrize("field", ["code", "detail"])
+@pytest.mark.parametrize("value", [5, ["x"], {"x": 1}, True])
+def test_api_error_fields_that_arent_text_are_none(field, value):
+    body = json.dumps({field: value})
+    assert getattr(VastAPIError(status=503, method="GET", endpoint="quotas", body=body), field) is None
+
+
+def test_get_folder_with_a_detail_that_isnt_text_keeps_the_error(client, vms):
+    vms.reply_raw(b'{"code": "service_unavailable", "detail": 5}', status=503, content_type="application/json")
+    with pytest.raises(VastAPIError) as caught:
+        client.get_folder(Path("/homedir/jdoe01"))
+    assert not isinstance(caught.value, VastNotFoundError)
+    assert caught.value.status == 503
 
 
 # per-call timeouts
