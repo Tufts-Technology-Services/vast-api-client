@@ -203,24 +203,28 @@ def test_add_folder(vast, api_calls):
     ]
 
 
-def test_add_folder_without_a_user(vast, api_calls):
-    vast.add_folder(Path("/rstore/lab"), group="lab_group")
-
-    assert api_calls.requests == [
-        (
-            "POST",
-            "folders/create_folder",
-            None,
-            {"path": "/rstore/lab", "owner_is_group": False, "user": None, "group": "lab_group"},
-        )
-    ]
+# VAST's create_folder takes user, group and owner_is_group all together or not at all; a user of None
+# fails inside VAST (HTTP 400, "int() argument must be ... not 'NoneType'", HPC VMS 2026-12-07)
+def test_add_folder_needs_a_user(vast, api_calls):
+    with pytest.raises(TypeError):
+        vast.add_folder(Path("/rstore/lab"), group="lab_group")
+    assert api_calls.requests == []
 
 
+@pytest.mark.parametrize("user", [None, ""])
+def test_add_folder_rejects_an_empty_user(vast, api_calls, user):
+    with pytest.raises(ValueError, match="user"):
+        vast.add_folder(Path("/rstore/lab"), group="lab_group", user=user)
+    assert api_calls.requests == []
+
+
+# PATCH folders/modify_folder changes an existing folder, with only the fields given; POST create_folder
+# refuses a partial body (HTTP 400, "Either all 3 of user, group, owner_is_group ..."). HPC VMS 2026-12-07.
 def test_modify_folder_without_a_user(vast, api_calls):
     vast.modify_folder(Path("/rstore/lab"), group="lab_group")
 
     assert api_calls.requests == [
-        ("POST", "folders/create_folder", None, {"path": "/rstore/lab", "group": "lab_group"})
+        ("PATCH", "folders/modify_folder", None, {"path": "/rstore/lab", "group": "lab_group"})
     ]
 
 
@@ -228,8 +232,20 @@ def test_modify_folder(vast, api_calls):
     vast.modify_folder(Path("/rstore/lab"), group="lab_group", user="jdoe01")
 
     assert api_calls.requests == [
-        ("POST", "folders/create_folder", None, {"path": "/rstore/lab", "user": "jdoe01", "group": "lab_group"})
+        ("PATCH", "folders/modify_folder", None, {"path": "/rstore/lab", "user": "jdoe01", "group": "lab_group"})
     ]
+
+
+def test_modify_folder_of_a_missing_path_is_not_found(vast, api_calls):
+    # VAST's answer on the HPC VMS: 404 {"detail": "Path wasn't found"}
+    api_calls.responses.append(
+        VastNotFoundError(
+            status=404, method="PATCH", endpoint="folders/modify_folder", body='{"detail":"Path wasn\'t found"}'
+        )
+    )
+
+    with pytest.raises(VastNotFoundError):
+        vast.modify_folder(Path("/rstore/missing"), group="lab_group")
 
 
 def test_get_folder(vast, api_calls):

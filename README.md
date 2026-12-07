@@ -45,7 +45,8 @@ Wrapped endpoints, each validating its request with a pydantic model before anyt
   `VastError`; the docstring of `_get_all_pages` has the details, and `page_size=`, `max_pages=` and
   `timeout=` tune the walk.
 - views and SMB shares: `get_views`, `add_view` (ACLs from `create_acl_from_str`)
-- folders: `get_folder`, `add_folder`, `modify_folder`, `delete_folder`
+- folders: `get_folder`, `add_folder` (needs a user, group and user being set together), `modify_folder`
+  (changes only what's given: a group alone keeps the owning user), `delete_folder`
 - protection: `get_protected_paths`, `add_protected_path`, `get_protection_policies`
 - capacity: `get_total_capacity`
 - catalog: `query_catalog`

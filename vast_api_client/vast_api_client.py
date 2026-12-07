@@ -545,31 +545,40 @@ class VASTClient:
         logger.info(f"creating quota {qc}")
         return self._call("POST", "quotas", body=qc.model_dump(mode="json"), timeout=timeout)
 
-    def add_folder(self, path: Path, group: str, user: str = None, *, timeout: RequestTimeout = None):
+    def add_folder(self, path: Path, group: str, user: str, *, timeout: RequestTimeout = None):
         """
         Add a folder to the storage system
         :param path: path of the folder
         :param group: group that owns the folder
-        :param user: user that owns the folder
+        :param user: user that owns the folder. Required: VAST's create_folder takes user, group and
+            owner_is_group together or not at all, and fails inside VAST on a user of None
         :param timeout: this request's timeout, for a slow VMS; the client's if None
+        :raises ValueError: no user; nothing is sent
         """
+        if not user:
+            raise ValueError(
+                "add_folder needs a user: VAST creates a folder with user, group and owner_is_group together"
+            )
         owner_is_group = group == user
         folder = FolderCreateOrUpdate(path=path, owner_is_group=owner_is_group, user=user, group=group)
         return self._call("POST", "folders/create_folder", body=folder.model_dump(mode="json"), timeout=timeout)
 
     def modify_folder(self, path: Path, group: str, user: str = None, *, timeout: RequestTimeout = None):
         """
-        update folder
+        Change an existing folder's owner, with PATCH folders/modify_folder: only the fields given are sent,
+        so a group alone leaves the owning user as it is. (POST create_folder, used before, refuses a partial
+        body on an existing folder.)
         :param path: path of the folder
         :param group: group that owns the folder
-        :param user: user that owns the folder
+        :param user: user that owns the folder; left as it is if None
         :param timeout: this request's timeout, for a slow VMS; the client's if None
+        :raises VastNotFoundError: the path doesn't exist
         """
         folder = FolderCreateOrUpdate(path=path, group=group, user=user, owner_is_group=group == user)
         # only what's changing: a user of None and owner_is_group False are left out
         return self._call(
-            "POST",
-            "folders/create_folder",
+            "PATCH",
+            "folders/modify_folder",
             body=folder.model_dump(exclude_defaults=True, mode="json"),
             timeout=timeout,
         )

@@ -28,7 +28,7 @@ METHOD_CALLS = {
         [],
     ),
     "add_quota": (lambda vast, **kw: vast.add_quota(name="lab", path=Path("/rstore/lab"), hard_limit=1000, **kw), []),
-    "add_folder": (lambda vast, **kw: vast.add_folder(Path("/rstore/lab"), group="lab_group", **kw), []),
+    "add_folder": (lambda vast, **kw: vast.add_folder(Path("/rstore/lab"), group="lab_group", user="jdoe01", **kw), []),
     "modify_folder": (lambda vast, **kw: vast.modify_folder(Path("/rstore/lab"), group="lab_group", **kw), []),
     "delete_folder": (lambda vast, **kw: vast.delete_folder(Path("/rstore/lab"), **kw), []),
     "get_folder": (lambda vast, **kw: vast.get_folder(Path("/rstore/lab"), **kw), []),
